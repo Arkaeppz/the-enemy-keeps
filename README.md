@@ -1,8 +1,8 @@
 # EVERY CARD YOU PLAY, THE ENEMY KEEPS
 
-![make.fun bounty](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600.svg)
-![rank](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600/Arkaeppz/the-enemy-keeps/rank.svg)
-![reward](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600/Arkaeppz/the-enemy-keeps/reward.svg)
+[![make.fun bounty](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600.svg)](https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600)
+[![rank](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600/Arkaeppz/the-enemy-keeps/rank.svg)](https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600/leaderboard)
+[![reward](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600/Arkaeppz/the-enemy-keeps/reward.svg)](https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600)
 
 Built for make.fun: https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600
 
