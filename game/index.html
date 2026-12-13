@@ -3,21 +3,52 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>THE ENEMY KEEPS — every card you play, the enemy keeps</title>
+<title>Every Card You Play, The Enemy Keeps</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect x=%2218%22 y=%228%22 width=%2264%22 height=%2284%22 rx=%2210%22 fill=%22%232c0d04%22 stroke=%22%23ffb042%22 stroke-width=%226%22/><circle cx=%2250%22 cy=%2242%22 r=%2214%22 fill=%22%23b0413e%22/></svg>">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div id="stage">
-  <div id="sky"></div>
-  <div id="app"></div>
+<div id="wrap">
+  <div id="stage">
+    <canvas id="scene" width="1600" height="1000"></canvas>
+
+    <div id="topbar">
+      <div id="titlebox">
+        <div id="gametitle">EVERY CARD YOU PLAY,<br><span>THE ENEMY KEEPS</span></div>
+        <div id="subtitle">A roguelike deckbuilder of grudges</div>
+      </div>
+      <div id="lawbanner">
+        <div id="lawmain">PLAY IT NOW = FACE IT NEXT ROOM</div>
+        <div id="lawmath">EXECUTIONER 14 NOW &rarr; 14 BACK AT YOU &nbsp;&middot;&nbsp; TRAP CARDS RETURN AT 5</div>
+      </div>
+      <div id="statbox"></div>
+    </div>
+
+    <div id="mappanel" class="panel"></div>
+    <div id="grudgepanel" class="panel"></div>
+    <div id="logpanel" class="panel"></div>
+
+    <div id="chips"></div>
+    <div id="fxlayer"></div>
+
+    <div id="planstrip"></div>
+    <div id="handrow">
+      <div id="pilebox"></div>
+      <div id="hand"></div>
+      <div id="turnbox"></div>
+    </div>
+    <div id="footerstrip"></div>
+
+    <div id="overlay"></div>
+  </div>
 </div>
 <script src="js/cards.js"></script>
 <script src="js/enemies.js"></script>
-<script src="js/map.js"></script>
-<script src="js/combat.js"></script>
 <script src="js/audio.js"></script>
-<script src="js/hud.js"></script>
 <script src="js/render.js"></script>
+<script src="js/hud.js"></script>
+<script src="js/combat.js"></script>
+<script src="js/map.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

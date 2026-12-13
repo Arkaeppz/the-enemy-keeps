@@ -1,383 +1,547 @@
-/* main.js — run flow and input. One job: screens, clicks, keys, and
-   turning combat events into motion and sound. */
-(function (g) {
-  "use strict";
-  var EK = g.EK;
-  var app = document.getElementById("app");
-  var run = null, combat = null, ui = { selected: null, busy: false, banner: null };
-  var screen = "title", draftChoices = [], shopStock = [], currentEvent = null;
-  var params = new URLSearchParams(location.search);
-  var SHOT = params.get("shot");
+/* main.js — boot, run flow, screens (title/map/draft/shop/rest/event/end),
+   input, seeded RNG, and deterministic screenshot stagings (?shot=...). */
+'use strict';
+window.EK = window.EK || {};
 
-  var RELICS = [
-    { id: "kettle", name: "Iron Kettle", art: "🫖", text: "Start each fight with 6 Block." },
-    { id: "ledger", name: "Blank Ledger", art: "📒", text: "+20 Max HP." },
-    { id: "feather", name: "Magpie Feather", art: "🪶", text: "Draw 6 cards on turn 1." },
-    { id: "purse", name: "Toll Purse", art: "👛", text: "Gain 80 gold now." }
-  ];
-  var EVENTS = [
-    { name: "The Forgetful Shrine", art: "⛩️",
-      text: "A shrine that eats memories. Offer it your Grudge pile and it will burn " +
-        "<b>half the cards the enemy kept</b> — for 10 HP of yours.",
-      choices: [
-        { label: "🔥 Burn half the pile (−10 HP)", why: "The next rooms draw from a smaller deck of your mistakes." },
-        { label: "🚶 Walk away", why: "Keep your HP. Keep your grudges." }
-      ],
-      apply: function (i) {
-        if (i === 0) {
-          run.hp = Math.max(1, run.hp - 10);
-          run.grudge = run.grudge.filter(function (_, idx) { return idx % 2 === 0; });
-        }
-      } },
-    { name: "A Generous Stranger", art: "🎩",
-      text: "“Fine cards you play,” says the stranger. “Shame everyone keeps them. " +
-        "Take this <b>trap card</b> — it only bites the hand that copies it.”",
-      choices: [
-        { label: "🪤 Take Blood Price", why: "Lose 3 HP, deal 17. Whoever plays it back bleeds too." },
-        { label: "🪙 Take 45 gold instead", why: "Safe money. No new grudges." }
-      ],
-      apply: function (i) {
-        if (i === 0) run.deck.push("bloodprice"); else run.gold += 45;
-      } }
-  ];
-
-  function best() {
-    try { return JSON.parse(localStorage.getItem("enemy-keeps-best") || "null"); } catch (e) { return null; }
-  }
-  function saveBest() {
-    var b = best();
-    var mine = { floor: Math.max(1, run.floor), kills: run.stats.kills, ownCardDamage: run.stats.ownCardDamage };
-    if (!b || mine.floor > b.floor) {
-      try { localStorage.setItem("enemy-keeps-best", JSON.stringify(mine)); } catch (e) {}
-    }
-  }
-
-  function render() {
-    if (screen === "title") app.innerHTML = EK.titleHtml(best());
-    else if (screen === "map") app.innerHTML = EK.mapHtml(run);
-    else if (screen === "combat") app.innerHTML = EK.combatHtml(run, combat, ui);
-    else if (screen === "draft") {
-      app.innerHTML = EK.draftHtml(run, draftChoices, "🃏 Choose a card",
-        "It joins your deck — and the Grudge pile the first time you play it. Choose like the enemy is watching. They are.");
-    } else if (screen === "shop") app.innerHTML = EK.shopHtml(run, shopStock);
-    else if (screen === "rest") app.innerHTML = EK.restHtml(run);
-    else if (screen === "event") app.innerHTML = EK.eventHtml(run, currentEvent);
-    else if (screen === "end") app.innerHTML = EK.endHtml(run, combat && combat.won);
-    bind();
-  }
-
-  function newRun(seed) {
-    run = EK.newRun(seed || (Date.now() % 1000000000));
-    run.nodeId = run.map.start;
-    run.floor = 0;
-    combat = null;
-    screen = "map";
-    render();
-  }
-
-  function tierFor(node) {
-    if (node.kind === "boss") return ["boss"];
-    if (node.kind === "elite") return [run.rng() < 0.5 ? "elite_wolf" : "elite_crab"];
-    var t = node.row < 2 ? 1 : node.row < 5 ? (run.rng() < 0.6 ? 1 : 2) : 2;
-    var pool = EK.enemiesOfTier(t);
-    var first = pool[Math.floor(run.rng() * pool.length)].id;
-    if (node.row >= 3 && run.rng() < 0.45) {
-      var second = pool[Math.floor(run.rng() * pool.length)].id;
-      return [first, second];
-    }
-    return [first];
-  }
-
-  function enterNode(node) {
-    run.nodeId = node.id;
-    run.floor = node.row + 2;
-    run.stats.rooms++;
-    node.done = true;
-    if (node.kind === "fight" || node.kind === "elite" || node.kind === "boss") {
-      combat = EK.startCombat(run, tierFor(node));
-      run.relics.forEach(function (r) {
-        if (r.id === "kettle") combat.st.block += 6;
-        if (r.id === "feather") EK.drawCards(combat, 1);
-      });
-      combat.events = [];
-      ui = { selected: null, busy: false, banner: node.kind === "boss" ? "👑 THE KEEPER OF GRUDGES" : null };
-      screen = "combat";
-      render();
-      if (ui.banner) setTimeout(function () { ui.banner = null; if (screen === "combat") render(); }, 1600);
-    } else if (node.kind === "rest") { screen = "rest"; render(); }
-    else if (node.kind === "shop") {
-      var pool = EK.shuffle(EK.rewardPool(), run.rng).slice(0, 3);
-      shopStock = pool.map(function (c) { return { id: c.id, price: EK.cardPrice(c), sold: false }; });
-      screen = "shop"; render();
-    } else if (node.kind === "event") {
-      currentEvent = EVENTS[Math.floor(run.rng() * EVENTS.length)];
-      screen = "event"; render();
-    }
-  }
-
-  function afterCombat() {
-    EK.finishCombat(run, combat);
-    if (!combat.won) { saveBest(); screen = "end"; render(); EK.sfx.lose(); return; }
-    EK.sfx.win();
-    var node = run.map.byKey[run.nodeId];
-    if (node.kind === "boss") { saveBest(); screen = "end"; render(); return; }
-    if (node.kind === "elite") {
-      var relic = RELICS.filter(function (r) {
-        return !run.relics.some(function (x) { return x.id === r.id; });
-      })[0];
-      if (relic) {
-        run.relics.push(relic);
-        if (relic.id === "ledger") { run.maxHp += 20; run.hp += 20; }
-        if (relic.id === "purse") run.gold += 80;
-      }
-    }
-    var pool = EK.rewardPool();
-    draftChoices = EK.shuffle(pool, run.rng).slice(0, 3);
-    screen = "draft";
-    render();
-  }
-
-  /* ---- combat fx: events -> numbers, shakes, particles, sound ---- */
-  function fx(events) {
-    events.forEach(function (ev, i) {
-      setTimeout(function () {
-        var el = document.getElementById("fighter-" + (ev.who || "player"));
-        if (ev.t === "damage" && el) {
-          el.classList.add("hit");
-          spawnNumber(el, "−" + ev.amount + (ev.blocked ? " (" + ev.blocked + " blocked)" : ""),
-            ev.source === "own-card" ? "grudgen" : "");
-          burst(el, ev.source === "poison" ? "#4c9a2a" : "#e4572e");
-          EK.sfx.hit();
-        } else if (ev.t === "block" && el) {
-          spawnNumber(el, "🛡️ +" + ev.amount, "blockn"); EK.sfx.block();
-        } else if (ev.t === "heal" && el) {
-          spawnNumber(el, "❤️ +" + ev.amount, "heal"); EK.sfx.heal();
-        } else if (ev.t === "kept") {
-          var p = document.getElementById("fighter-player");
-          if (p) spawnNumber(p, "📜 KEPT!", "grudgen");
-          EK.sfx.kept();
-        } else if (ev.t === "kill" && el) {
-          burst(el, "#f5b81e"); EK.sfx.coin();
-        } else if (ev.t === "play" && ev.grudge) {
-          ui.banner = "📜 THEY PLAY YOUR " + EK.cardById(ev.cardId).name + "!";
-          render();
-          setTimeout(function () { ui.banner = null; if (screen === "combat") render(); }, 1300);
-        }
-      }, i * 190);
-    });
-    return events.length * 190 + 350;
-  }
-  function spawnNumber(anchor, text, cls) {
-    var arena = document.getElementById("arena");
-    if (!arena || !anchor) return;
-    var a = anchor.getBoundingClientRect(), b = arena.getBoundingClientRect();
-    var d = document.createElement("div");
-    d.className = "dmgnum " + (cls || "");
-    d.textContent = text;
-    d.style.left = (a.left - b.left + a.width / 2 - 40) + "px";
-    d.style.top = (a.top - b.top + 30) + "px";
-    arena.appendChild(d);
-    setTimeout(function () { d.remove(); }, 1050);
-  }
-  function burst(anchor, color) {
-    var arena = document.getElementById("arena");
-    if (!arena || !anchor) return;
-    var a = anchor.getBoundingClientRect(), b = arena.getBoundingClientRect();
-    for (var i = 0; i < 14; i++) {
-      var p = document.createElement("div");
-      p.className = "particle";
-      var size = 6 + Math.random() * 9;
-      p.style.width = p.style.height = size + "px";
-      p.style.background = color;
-      p.style.left = (a.left - b.left + a.width / 2) + "px";
-      p.style.top = (a.top - b.top + a.height / 3) + "px";
-      p.style.setProperty("--dx", (Math.random() * 220 - 110) + "px");
-      p.style.setProperty("--dy", (Math.random() * 180 - 130) + "px");
-      arena.appendChild(p);
-      (function (el) { setTimeout(function () { el.remove(); }, 750); })(p);
-    }
-  }
-
-  function doPlay(handIdx, targetUid) {
-    if (ui.busy || !combat || combat.over) return;
-    var before = combat.events.length;
-    if (!EK.playCard(combat, handIdx, targetUid)) return;
-    ui.selected = null;
-    EK.sfx.play();
-    var evs = combat.events.slice(before);
-    combat.events = [];
-    render();
-    ui.busy = true;
-    setTimeout(function () {
-      ui.busy = false;
-      if (combat.over) afterCombat(); else render();
-    }, fx(evs));
-  }
-
-  function doEndTurn() {
-    if (ui.busy || !combat || combat.over) return;
-    ui.selected = null;
-    ui.busy = true;
-    EK.sfx.turn();
-    var before = combat.events.length;
-    EK.endTurn(combat);
-    var evs = combat.events.slice(before);
-    combat.events = [];
-    render();
-    setTimeout(function () {
-      ui.busy = false;
-      if (combat.over) afterCombat(); else render();
-    }, fx(evs) + 250);
-  }
-
-  function bind() {
-    var on = function (id, fn) { var el = document.getElementById(id); if (el) el.onclick = fn; };
-    on("start-run", function () { EK.sfx.play(); newRun(); });
-    on("again", function () { newRun(); });
-    on("endturn", doEndTurn);
-    on("skip-draft", function () { screen = "map"; render(); });
-    on("leave-shop", function () { screen = "map"; render(); });
-    on("rest-heal", function () {
-      run.hp = Math.min(run.maxHp, run.hp + 22); EK.sfx.heal(); screen = "map"; render();
-    });
-    on("rest-upgrade", function () {
-      run.maxHp += 8; run.hp += 8; EK.sfx.heal(); screen = "map"; render();
-    });
-    app.querySelectorAll(".mapnode.reachable").forEach(function (el) {
-      el.onclick = function () { enterNode(run.map.byKey[el.getAttribute("data-node")]); };
-    });
-    app.querySelectorAll("[data-choice]").forEach(function (el) {
-      el.onclick = function () {
-        run.deck.push(draftChoices[+el.getAttribute("data-choice")].id);
-        EK.sfx.coin(); screen = "map"; render();
-      };
-    });
-    app.querySelectorAll("[data-buy]").forEach(function (el) {
-      el.onclick = function () {
-        var item = shopStock[+el.getAttribute("data-buy")];
-        if (item.sold || run.gold < item.price) return;
-        run.gold -= item.price; item.sold = true;
-        run.deck.push(item.id); EK.sfx.coin(); render();
-      };
-    });
-    app.querySelectorAll("[data-event]").forEach(function (el) {
-      el.onclick = function () {
-        currentEvent.apply(+el.getAttribute("data-event"));
-        screen = "map"; render();
-      };
-    });
-    app.querySelectorAll("[data-hand]").forEach(function (el) {
-      el.onclick = function () {
-        var i = +el.getAttribute("data-hand");
-        if (ui.busy || !EK.canPlay(combat, i)) return;
-        var card = EK.cardById(combat.hand[i]);
-        var alive = combat.enemies.filter(function (e) { return e.alive; });
-        if (EK.cardNeedsTarget(card) && alive.length > 1 && ui.selected !== i) {
-          ui.selected = i; render();
-        } else {
-          doPlay(i, alive[0] && alive[0].uid);
-        }
-      };
-    });
-    app.querySelectorAll(".fighter.targetable").forEach(function (el) {
-      el.onclick = function () {
-        if (ui.selected !== null) doPlay(ui.selected, el.getAttribute("data-uid"));
-      };
-    });
-  }
-
-  document.addEventListener("keydown", function (ev) {
-    if (screen === "title" && (ev.key === "Enter" || ev.key === " ")) { newRun(); return; }
-    if (screen !== "combat" || !combat) return;
-    if (ev.key === " ") { ev.preventDefault(); doEndTurn(); }
-    var n = parseInt(ev.key, 10);
-    if (n >= 1 && n <= combat.hand.length) {
-      var card = EK.cardById(combat.hand[n - 1]);
-      var alive = combat.enemies.filter(function (e) { return e.alive; });
-      if (EK.canPlay(combat, n - 1)) {
-        if (EK.cardNeedsTarget(card) && alive.length > 1 && ui.selected !== n - 1) {
-          ui.selected = n - 1; render();
-        } else doPlay(n - 1, alive[0] && alive[0].uid);
-      }
-    }
-    if (ev.key === "Escape") { ui.selected = null; render(); }
+function hashSeed(str) {
+  var h = 2166136261;
+  for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+function params() {
+  var p = {};
+  location.search.replace(/^\?/, '').split('&').forEach(function (kv) {
+    if (!kv) return; var i = kv.indexOf('=');
+    p[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1));
   });
+  return p;
+}
+var P = params();
+var SHOT = P.shot || null;
 
-  /* ---- screenshot staging: exact states, real renders ---- */
-  function stageShot(name) {
-    run = EK.newRun(20261213);
-    run.nodeId = run.map.start;
-    if (name === "cover" || name === "grudge") {
-      /* Mid-run: floor 4, a Grudge pile with teeth, two enemies reading
-         intents, one about to play your EXECUTIONER back at you. */
-      run.floor = 4; run.hp = 54; run.gold = 118;
-      run.deck = EK.starterDeck().concat(["shieldslam", "flurry", "venomtips", "mirror", "bloodprice", "ironwill"]);
-      run.grudge = ["jab", "guard", "executioner", "jab", "twinfang", "executioner", "guard", "venomtips", "cleave"];
-      run.stats.keptByEnemy = 9; run.stats.cardsPlayed = 9;
-      var node = run.map.nodes.filter(function (n) { return n.row === 3; })[0];
-      run.nodeId = node.id; node.done = true;
-      combat = EK.startCombat(run, ["owl", "fox"]);
-      combat.hp = 54; combat.st.block = 11; combat.energy = 2; combat.turn = 3;
-      combat.hand = ["executioner", "shieldslam", "mirror", "flurry", "guard"];
-      combat.draw = ["jab", "jab", "venomtips", "sidestep", "ironwill", "twinfang", "guard"];
-      combat.discard = ["jab", "guard", "cleave", "bloodprice"];
-      combat.enemies[0].hp = 31; combat.enemies[0].st.poison = 3;
-      combat.enemies[0].grudgeDeck = ["jab", "guard", "executioner"];
-      combat.enemies[0].intent = { kind: "grudge", label: "Plays your EXECUTIONER", cardId: "executioner" };
-      combat.enemies[0].patternIdx = 2;
-      combat.enemies[1].hp = 38; combat.enemies[1].st.str = 2;
-      combat.enemies[1].intent = { kind: "attack", dmg: 11, label: "Pounce" };
-      combat.enemies[1].patternIdx = 3;
-      combat.log = [
-        { cls: "you", text: "Shield Slam hits Archivist Owl for 16." },
-        { cls: "grudge", text: "You play Shield Slam. The enemy keeps it." },
-        { cls: "foe", text: "Ledger Fox gains 2 Strength." },
-        { cls: "grudge", text: "Archivist Owl is holding your EXECUTIONER." }
-      ];
-      ui = { selected: null, busy: false, banner: name === "grudge" ? "📜 THEY PLAY YOUR EXECUTIONER!" : null };
-      screen = "combat";
-    } else if (name === "map") {
-      run.floor = 3; run.hp = 61; run.gold = 96;
-      run.grudge = ["jab", "guard", "executioner", "twinfang", "jab", "guard"];
-      var n2 = run.map.nodes.filter(function (n) { return n.row === 1; })[0];
-      run.map.nodes.forEach(function (n) { if (n.row < 1) n.done = true; });
-      run.nodeId = n2.id; n2.done = true;
-      screen = "map";
-    } else if (name === "draft") {
-      run.floor = 5; run.hp = 47; run.gold = 132;
-      run.grudge = ["jab", "executioner", "guard", "cleave", "jab", "twinfang", "guard", "venomtips", "executioner", "jab", "guard", "flurry"];
-      draftChoices = [EK.cardById("bloodprice"), EK.cardById("avalanche"), EK.cardById("mirror")];
-      screen = "draft";
-    } else if (name === "boss") {
-      run.floor = 9; run.hp = 38; run.gold = 210;
-      run.deck = EK.starterDeck().concat(["shieldslam", "mirror", "bloodprice", "fortress", "grandfinale", "ironwill", "flurry", "rage"]);
-      run.grudge = ["executioner", "jab", "cleave", "guard", "twinfang", "executioner", "venomtips", "jab", "guard", "heavyblow", "jab", "cleave", "guard", "executioner", "flurry", "jab"];
-      run.stats.keptByEnemy = 16; run.stats.cardsPlayed = 16; run.stats.ownCardDamage = 23;
-      run.nodeId = run.map.boss;
-      combat = EK.startCombat(run, ["boss"]);
-      combat.hp = 38; combat.st.block = 14; combat.st.str = 2; combat.energy = 3; combat.turn = 6;
-      combat.hand = ["grandfinale", "mirror", "shieldslam", "bloodprice", "guard"];
-      combat.draw = ["jab", "fortress", "ironwill", "flurry", "rage", "guard"];
-      combat.discard = ["jab", "executioner", "cleave", "venomtips", "guard", "twinfang"];
-      combat.enemies[0].hp = 87; combat.enemies[0].st.poison = 5; combat.enemies[0].st.vuln = 2;
-      combat.enemies[0].grudgeDeck = ["jab", "cleave", "executioner"];
-      combat.enemies[0].intent = { kind: "grudge", label: "Plays your EXECUTIONER", cardId: "executioner" };
-      combat.enemies[0].patternIdx = 4;
-      combat.log = [
-        { cls: "grudge", text: "THE KEEPER plays YOUR Cleave back at you!" },
-        { cls: "you", text: "Mirror Guard doubles your Block to 14." },
-        { cls: "grudge", text: "You play Mirror Guard. The enemy keeps it." }
-      ];
-      ui = { selected: null, busy: false, banner: null };
-      screen = "combat";
-    } else if (name === "end") {
-      run.floor = 9; run.stats = { cardsPlayed: 41, keptByEnemy: 41, ownCardDamage: 38, kills: 11, rooms: 9, goldEarned: 342 };
-      combat = { won: true };
-      screen = "end";
-    }
-    render();
+function newRun(seedLabel) {
+  var G = {
+    seedLabel: seedLabel, rng: EK.mulberry(hashSeed(seedLabel)),
+    hp: 72, maxhp: 72, gold: 99, act: 1, row: 0, nodeId: -1,
+    deck: EK.startingDeck(), relics: [], grudge: [],
+    map: null, combat: null, selected: null, targetIdx: null,
+    log: [], heroFlash: 0, heroX: 400, seenEvents: [],
+    stats: { cardsPlayed: 0, trapsPlayed: 0, shredded: 0, dmgDealt: 0, dmgTaken: 0,
+             dmgFromOwn: 0, kills: 0, goldEarned: 0, rooms: 0 }
+  };
+  G.map = EK.genMap(G.rng, 1);
+  EK.G = G;
+  return G;
+}
+
+function overlay(html) {
+  var o = EK.el('overlay');
+  if (!html) { o.className = ''; o.innerHTML = ''; return; }
+  o.innerHTML = '<div class="sheet">' + html + '</div>';
+  o.className = 'show';
+}
+EK.overlay = overlay;
+
+function countsLine() {
+  return EK.CARDS.length + ' cards · ' + EK.ENEMIES.length + ' foes · ' +
+         EK.RELICS.length + ' relics · ' + EK.EVENTS.length + ' events · 3 acts';
+}
+
+function showTitle(G) {
+  G.combat = null; EK.renderHUD(G);
+  overlay(
+    '<h1>EVERY CARD YOU PLAY,<br><span>THE ENEMY KEEPS</span></h1>' +
+    '<p class="lawline">PLAY IT NOW = FACE IT NEXT ROOM</p>' +
+    '<p>Every card you play is copied into the enemy <b>Grudge pile</b>. Next room, ' +
+    'they play your own cards back at you — at full strength. ' +
+    'Executioner hits for 14 now, and 14 comes back.</p>' +
+    '<p><b>Trap cards</b> are the exception: strong in your hand, they return weak ' +
+    '(a 19-damage Pitfall comes back as 5). <b>Shred</b> cards to edit the pile. ' +
+    'Climb 3 acts and face the <b>Keeper of Grudges</b>, who wears your stolen cards as a crown.</p>' +
+    '<p>' + countsLine() + ' · seeded runs · keyboard + mouse</p>' +
+    '<button class="bigbtn" id="startbtn">ENTER THE ARCHIVE</button>' +
+    '<div class="seedline">SEED ' + EK.esc(G.seedLabel) + ' · keys <kbd>1</kbd>–<kbd>9</kbd> cards · ' +
+    '<kbd>Space</kbd> end turn · <kbd>M</kbd> mute</div>');
+  EK.el('startbtn').addEventListener('click', function () {
+    EK.audio.unlock(); EK.audio.play('grudge'); showMap(G);
+  });
+}
+
+var NODE_LABEL = { fight:'Fight', elite:'Elite — relic reward', rest:'Rest',
+                   shop:'Shop', event:'A strange room', boss:'BOSS' };
+var NODE_ICON = { fight:'×', elite:'!', rest:'+', shop:'G', event:'?', boss:'K' };
+
+function showMap(G) {
+  G.combat = null; EK.renderHUD(G);
+  var html = '<h2>' + EK.actName(G.act) + '</h2>' +
+    '<p>Choose your next room. The Grudge pile holds <b>' + G.grudge.length +
+    '</b> of your cards — whatever you played last room is waiting in the next.</p>' +
+    '<div class="bigmap">';
+  for (var r = 7; r >= 0; r--) {
+    html += '<div class="maprow">';
+    G.map.rows[r].forEach(function (node) {
+      var avail = r === G.row && !node.done;
+      html += '<div class="mapnode' + (node.kind === 'boss' ? ' boss' : '') +
+        (node.done ? ' done' : '') + (avail ? ' avail' : '') + '" data-node="' + node.id +
+        '" title="' + NODE_LABEL[node.kind] + '">' + NODE_ICON[node.kind] + '</div>';
+    });
+    html += '</div>';
   }
+  html += '</div><div class="legend">× fight · ! elite (relic) · + rest · G shop · ? event · K boss' +
+    ' &nbsp;·&nbsp; HP ' + G.hp + '/' + G.maxhp + ' · Gold ' + G.gold +
+    ' · Deck ' + G.deck.length + ' cards</div>' +
+    (G.relics.length ? '<div class="relicrow">' + G.relics.map(function (id) {
+      var r = EK.relicById(id);
+      return '<div class="relic">' + EK.esc(r.name) + '<small>' + EK.esc(r.desc) + '</small></div>';
+    }).join('') + '</div>' : '');
+  overlay(html);
+  Array.prototype.forEach.call(document.querySelectorAll('.mapnode.avail'), function (n) {
+    n.addEventListener('click', function () {
+      var id = +n.getAttribute('data-node');
+      var node = G.map.rows[G.row].filter(function (x) { return x.id === id; })[0];
+      EK.audio.unlock(); EK.audio.play('click');
+      enterNode(G, node);
+    });
+  });
+}
 
-  if (SHOT) stageShot(SHOT);
-  else render();
-})(window);
+function enterNode(G, node) {
+  G.nodeId = node.id; node.done = true; G.stats.rooms++;
+  overlay(null);
+  if (node.kind === 'fight' || node.kind === 'elite' || node.kind === 'boss') {
+    EK.startCombat(G, EK.encounterFor(G.rng, G.act, G.row, node.kind), node.kind);
+    EK.renderHUD(G);
+  } else if (node.kind === 'rest') showRest(G);
+  else if (node.kind === 'shop') showShop(G);
+  else showEvent(G);
+  EK.renderHUD(G);
+}
+
+function advance(G) {
+  G.combat = null; G.selected = null;
+  G.row++;
+  if (G.row > 7) {
+    G.act++; G.row = 0; G.nodeId = -1;
+    if (G.act > 3) { showEnd(G, true); return; }
+    G.map = EK.genMap(G.rng, G.act);
+    EK.log(G, EK.actName(G.act) + '. The pile follows you up.', 'gold');
+    G.hp = Math.min(G.maxhp, G.hp + 12);
+  }
+  showMap(G);
+}
+
+EK.onCombatEnd = function (win) {
+  var G = EK.G, kind = G.combat ? G.combat.kind : 'fight';
+  if (!win) { EK.audio.play('lose'); showEnd(G, false); return; }
+  EK.audio.play('win');
+  var gold = Math.round((18 + G.rng() * 22 + (kind === 'elite' ? 30 : kind === 'boss' ? 80 : 0)) *
+             (EK.hasRelic(G, 'gold') ? 1.3 : 1));
+  G.gold += gold; G.stats.goldEarned += gold;
+  if (EK.hasRelic(G, 'heal')) G.hp = Math.min(G.maxhp, G.hp + 4);
+  EK.log(G, 'Room cleared. +' + gold + ' gold. The pile keeps ' + G.grudge.length + ' cards.', 'gold');
+  setTimeout(function () { showDraft(G, kind, gold); }, 650);
+};
+
+function draftChoices(G, n, filter) {
+  var pool = EK.draftPool().filter(filter || function () { return true; });
+  var weighted = [];
+  pool.forEach(function (c) {
+    var w = c.rarity === 'rare' ? 1 : c.rarity === 'uncommon' ? 3 : 5;
+    for (var i = 0; i < w; i++) weighted.push(c.id);
+  });
+  var out = [];
+  while (out.length < n && weighted.length) {
+    var id = weighted[Math.floor(G.rng() * weighted.length)];
+    if (out.indexOf(id) < 0) out.push(id);
+  }
+  return out;
+}
+
+function showDraft(G, kind, gold) {
+  var choices = draftChoices(G, 3);
+  overlay('<h2>' + (kind === 'boss' ? 'THE ACT FALLS' : 'ROOM CLEARED') + ' — +' + gold + ' GOLD</h2>' +
+    '<p>Choose a card for your deck. Remember the law: whatever you take, ' +
+    'you will one day face. Traps return weak.</p><div class="choices" id="draftchoices"></div>' +
+    '<button class="ghostbtn" id="skipdraft">Skip — keep the pile lean</button>');
+  var box = EK.el('draftchoices');
+  choices.forEach(function (id) {
+    box.appendChild(EK.cardEl(EK.cardById(id), { onClick: function () {
+      G.deck.push(id); EK.audio.play('card');
+      EK.log(G, 'Drafted ' + EK.cardById(id).name + '.', 'good');
+      afterDraft(G, kind);
+    } }));
+  });
+  EK.el('skipdraft').addEventListener('click', function () { afterDraft(G, kind); });
+  EK.renderHUD(G);
+}
+
+function afterDraft(G, kind) {
+  if (kind === 'elite' || kind === 'boss') { showRelicDraft(G); return; }
+  overlay(null); advance(G);
+}
+
+function showRelicDraft(G) {
+  var pool = EK.RELICS.filter(function (r) { return G.relics.indexOf(r.id) < 0; });
+  if (!pool.length) { overlay(null); advance(G); return; }
+  var picks = EK.shuffle(G.rng, pool).slice(0, 3);
+  overlay('<h2>CHOOSE A RELIC</h2><p>Relics are never copied to the Grudge pile. ' +
+    'They are the one thing the Keeper cannot keep.</p><div class="choices" id="relicchoices"></div>');
+  var box = EK.el('relicchoices');
+  picks.forEach(function (r) {
+    var d = document.createElement('div');
+    d.className = 'relic'; d.style.cursor = 'pointer'; d.style.fontSize = '19px';
+    d.innerHTML = EK.esc(r.name) + '<small>' + EK.esc(r.desc) + '</small>';
+    d.addEventListener('click', function () {
+      gainRelic(G, r.id); overlay(null); advance(G);
+    });
+    box.appendChild(d);
+  });
+  EK.renderHUD(G);
+}
+
+function gainRelic(G, id) {
+  G.relics.push(id);
+  var r = EK.relicById(id);
+  if (r.hook === 'maxhp') { G.maxhp += 8; G.hp += 8; }
+  EK.log(G, 'Relic gained: ' + r.name + '.', 'gold');
+  EK.audio.play('gold');
+}
+
+function showRest(G) {
+  var healAmt = Math.round(G.maxhp * 0.32);
+  overlay('<h2>A QUIET ALCOVE</h2><p>Between the shelves, a cot, a candle, and — ' +
+    'for once — nobody holding your cards. The pile waits outside the door.</p>' +
+    '<div class="choices">' +
+    '<button class="bigbtn" id="restheal">REST — heal ' + healAmt + '</button>' +
+    '<button class="bigbtn" id="restshred">SHRED — remove 3 Grudge cards</button>' +
+    '<button class="bigbtn" id="restmax">STUDY — +6 Max HP</button></div>' +
+    '<p>HP ' + G.hp + '/' + G.maxhp + ' · Grudge pile: ' + G.grudge.length + ' cards</p>');
+  EK.el('restheal').addEventListener('click', function () {
+    G.hp = Math.min(G.maxhp, G.hp + healAmt); EK.audio.play('heal'); overlay(null); advance(G); });
+  EK.el('restshred').addEventListener('click', function () {
+    var gone = EK.shredGrudge(G, 3); EK.audio.play('shred');
+    EK.log(G, 'Rested and shredded: ' + (gone.join(', ') || 'nothing') + '.', 'good');
+    overlay(null); advance(G); });
+  EK.el('restmax').addEventListener('click', function () {
+    G.maxhp += 6; G.hp += 6; EK.audio.play('gold'); overlay(null); advance(G); });
+}
+
+function priceOf(G, card) {
+  var base = card.rarity === 'rare' ? 115 : card.rarity === 'uncommon' ? 78 : 52;
+  return Math.round(base * (EK.hasRelic(G, 'shop') ? 0.75 : 1));
+}
+
+function showShop(G) {
+  if (!G.shopStock) {
+    G.shopStock = {
+      cards: draftChoices(G, 4),
+      relic: EK.shuffle(G.rng, EK.RELICS.filter(function (r) {
+        return G.relics.indexOf(r.id) < 0; }))[0]
+    };
+  }
+  var s = G.shopStock;
+  overlay('<h2>THE FOX\'S LEDGER SHOP</h2><p>"Everything must go. Especially your grudges." ' +
+    'Gold: <b>' + G.gold + '</b></p><div class="choices" id="shopcards"></div>' +
+    '<div id="shopservices"></div><button class="bigbtn" id="leaveshop">LEAVE</button>');
+  var box = EK.el('shopcards');
+  s.cards.forEach(function (id, i) {
+    if (!id) return;
+    var card = EK.cardById(id), price = priceOf(G, card);
+    var wrap = document.createElement('div');
+    wrap.appendChild(EK.cardEl(card, { onClick: function () {
+      if (G.gold < price) { EK.log(G, 'Not enough gold.', 'bad'); return; }
+      G.gold -= price; G.deck.push(id); s.cards[i] = null;
+      EK.audio.play('gold'); showShop(G); EK.renderHUD(G);
+    } }));
+    var p = document.createElement('div');
+    p.className = 'price'; p.textContent = price + ' gold';
+    wrap.appendChild(p); box.appendChild(wrap);
+  });
+  var svc = EK.el('shopservices');
+  var relicPrice = Math.round(155 * (EK.hasRelic(G, 'shop') ? 0.75 : 1));
+  svc.innerHTML =
+    (s.relic ? '<button class="ghostbtn" id="buyrelic">Relic: ' + EK.esc(s.relic.name) +
+      ' — ' + EK.esc(s.relic.desc) + ' (' + relicPrice + 'g)</button>' : '') +
+    '<button class="ghostbtn" id="buyheal">Heal 20 HP (45g)</button>' +
+    '<button class="ghostbtn" id="buyshred">Shred 2 Grudge cards (35g)</button>';
+  if (s.relic) EK.el('buyrelic').addEventListener('click', function () {
+    if (G.gold < relicPrice) return;
+    G.gold -= relicPrice; gainRelic(G, s.relic.id); s.relic = null;
+    showShop(G); EK.renderHUD(G);
+  });
+  EK.el('buyheal').addEventListener('click', function () {
+    if (G.gold < 45) return; G.gold -= 45;
+    G.hp = Math.min(G.maxhp, G.hp + 20); EK.audio.play('heal');
+    showShop(G); EK.renderHUD(G);
+  });
+  EK.el('buyshred').addEventListener('click', function () {
+    if (G.gold < 35 || !G.grudge.length) return; G.gold -= 35;
+    EK.shredGrudge(G, 2); EK.audio.play('shred');
+    showShop(G); EK.renderHUD(G);
+  });
+  EK.el('leaveshop').addEventListener('click', function () {
+    G.shopStock = null; overlay(null); advance(G);
+  });
+  EK.renderHUD(G);
+}
+
+function applyEventFx(G, fx) {
+  var notes = [];
+  if (fx.gold) { G.gold += fx.gold; if (fx.gold > 0) G.stats.goldEarned += fx.gold;
+    notes.push((fx.gold > 0 ? '+' : '') + fx.gold + ' gold'); }
+  if (fx.hp) { G.hp += fx.hp; notes.push(fx.hp + ' HP'); }
+  if (fx.heal) { G.hp = Math.min(G.maxhp, G.hp + fx.heal); notes.push('healed ' + fx.heal); }
+  if (fx.maxhp) { G.maxhp += fx.maxhp; if (fx.maxhp > 0) G.hp += fx.maxhp;
+    notes.push((fx.maxhp > 0 ? '+' : '') + fx.maxhp + ' Max HP'); }
+  if (fx.shred) { var gone = EK.shredGrudge(G, fx.shred);
+    notes.push(gone.length ? 'shredded ' + gone.join(', ') : 'nothing to shred'); }
+  if (fx.grudgeAdd) { G.grudge.push(fx.grudgeAdd);
+    notes.push('they now keep a copy of ' + EK.cardById(fx.grudgeAdd).name); }
+  ['card', 'card2'].forEach(function (k) {
+    if (!fx[k]) return;
+    var filter = fx[k] === 'trap' ? function (c) { return c.trap; }
+      : fx[k] === 'rare' ? function (c) { return c.rarity === 'rare'; }
+      : fx[k] === 'poison' ? function (c) { return c.fam === 'poison'; }
+      : null;
+    var id = draftChoices(G, 1, filter)[0];
+    if (id) { G.deck.push(id); notes.push('gained ' + EK.cardById(id).name); }
+  });
+  if (fx.relic) {
+    var pool = EK.RELICS.filter(function (r) { return G.relics.indexOf(r.id) < 0; });
+    if (pool.length) { var r = pool[Math.floor(G.rng() * pool.length)];
+      gainRelic(G, r.id); notes.push('gained relic ' + r.name); }
+    else { G.gold += 60; notes.push('+60 gold (no relics left)'); }
+  }
+  return notes;
+}
+
+function showEvent(G) {
+  var pool = EK.EVENTS.filter(function (e) { return G.seenEvents.indexOf(e.id) < 0; });
+  if (!pool.length) pool = EK.EVENTS;
+  var ev = pool[Math.floor(G.rng() * pool.length)];
+  G.seenEvents.push(ev.id);
+  var html = '<h2>' + EK.esc(ev.title.toUpperCase()) + '</h2><p>' + EK.esc(ev.text) + '</p>' +
+    '<div class="choices" style="flex-direction:column;align-items:center;gap:4px">';
+  ev.choices.forEach(function (ch, i) {
+    var afford = !(ch.fx.gold && ch.fx.gold < 0 && G.gold < -ch.fx.gold);
+    html += '<button class="bigbtn" data-choice="' + i + '"' +
+      (afford ? '' : ' disabled style="opacity:.45"') + '>' + EK.esc(ch.label) + '</button>';
+  });
+  html += '</div><p>HP ' + G.hp + '/' + G.maxhp + ' · Gold ' + G.gold +
+    ' · Grudge pile: ' + G.grudge.length + '</p>';
+  overlay(html);
+  Array.prototype.forEach.call(document.querySelectorAll('[data-choice]'), function (b) {
+    b.addEventListener('click', function () {
+      var ch = ev.choices[+b.getAttribute('data-choice')];
+      var notes = applyEventFx(G, ch.fx);
+      EK.audio.play('gold');
+      if (G.hp <= 0) { G.hp = 0; showEnd(G, false); return; }
+      overlay('<h2>' + EK.esc(ev.title.toUpperCase()) + '</h2><p>' +
+        (notes.length ? EK.esc(notes.join(' · ')) + '.' : 'Nothing changes. The archive watches.') +
+        '</p><button class="bigbtn" id="evcontinue">CONTINUE</button>');
+      EK.el('evcontinue').addEventListener('click', function () { overlay(null); advance(G); });
+      EK.renderHUD(G);
+    });
+  });
+}
+
+function showEnd(G, win) {
+  G.combat = null;
+  var s = G.stats;
+  overlay('<h1>' + (win ? 'THE LEDGER <span>CLOSES</span>' : 'FILED <span>AWAY</span>') + '</h1>' +
+    '<p>' + (win
+      ? 'The Keeper of Grudges bows, removes the crown of your stolen cards one by one, ' +
+        'and hands them back. "A fine file," it says. "Do come again."'
+      : 'Your cards outlive you. Somewhere in the archive, a shelf is being labelled with your name.') + '</p>' +
+    '<div class="statgrid">' +
+    '<div class="cell"><b>' + s.rooms + '</b><span>ROOMS</span></div>' +
+    '<div class="cell"><b>' + s.cardsPlayed + '</b><span>CARDS PLAYED</span></div>' +
+    '<div class="cell"><b>' + s.trapsPlayed + '</b><span>TRAPS SET</span></div>' +
+    '<div class="cell"><b>' + s.shredded + '</b><span>GRUDGES SHREDDED</span></div>' +
+    '<div class="cell"><b>' + s.dmgDealt + '</b><span>DAMAGE DEALT</span></div>' +
+    '<div class="cell"><b>' + s.dmgTaken + '</b><span>DAMAGE TAKEN</span></div>' +
+    '<div class="cell"><b>' + s.dmgFromOwn + '</b><span>FROM YOUR OWN CARDS</span></div>' +
+    '<div class="cell"><b>' + s.kills + '</b><span>FOES FILED</span></div>' +
+    '<div class="cell"><b>' + G.grudge.length + '</b><span>STILL KEPT</span></div>' +
+    '</div>' +
+    (G.relics.length ? '<div class="relicrow">' + G.relics.map(function (id) {
+      var r = EK.relicById(id);
+      return '<div class="relic">' + EK.esc(r.name) + '<small>' + EK.esc(r.desc) + '</small></div>';
+    }).join('') + '</div>' : '') +
+    '<button class="bigbtn" id="againbtn">NEW RUN</button>' +
+    '<div class="seedline">SEED ' + EK.esc(G.seedLabel) + ' · ' + countsLine() + '</div>');
+  EK.el('againbtn').addEventListener('click', function () {
+    var seed = 'run-' + Math.floor(Math.random() * 1e9).toString(36);
+    showTitle(newRun(seed));
+  });
+  EK.renderHUD(G);
+}
+
+EK.showPile = function (G, kind) {
+  var c = G.combat; if (!c) return;
+  var ids = kind === 'draw' ? c.drawPile : c.discard;
+  var counts = {};
+  ids.forEach(function (id) { counts[id] = (counts[id] || 0) + 1; });
+  var rows = Object.keys(counts).sort().map(function (id) {
+    var card = EK.cardById(id);
+    return '<div class="grudgerow' + (card.trap ? ' trap' : '') +
+      '" style="max-width:420px;margin:4px auto"><span>' + EK.esc(card.name) +
+      ' ×' + counts[id] + '</span><span class="gd">' + EK.returnValue(card).label + '</span></div>';
+  }).join('');
+  overlay('<h2>' + (kind === 'draw' ? 'DRAW PILE' : 'DISCARD PILE') + ' — ' + ids.length + ' CARDS</h2>' +
+    (rows || '<p>Empty.</p>') + '<button class="bigbtn" id="closepile">CLOSE</button>');
+  EK.el('closepile').addEventListener('click', function () { overlay(null); });
+};
+
+/* ---------------- input ---------------- */
+EK.onCardClick = function (i) {
+  var G = EK.G, c = G.combat;
+  if (!c || c.busy) return;
+  EK.audio.unlock();
+  var card = EK.cardById(c.hand[i]);
+  if (card.cost > c.energy) { EK.log(G, 'Not enough energy for ' + card.name + '.', 'bad'); EK.renderHUD(G); return; }
+  if (card.target === 'enemy') {
+    G.selected = G.selected === i ? null : i;
+    G.targetIdx = null;
+    EK.audio.play('click');
+    EK.renderHUD(G);
+  } else {
+    EK.playCard(G, i, null);
+  }
+};
+EK.onEnemyClick = function (enemyIdx) {
+  var G = EK.G;
+  if (G.selected == null) return;
+  EK.playCard(G, G.selected, enemyIdx);
+};
+document.addEventListener('keydown', function (ev) {
+  var G = EK.G; if (!G) return;
+  if (ev.key === 'm' || ev.key === 'M') { EK.audio.toggle(); EK.renderHUD(G); return; }
+  if (!G.combat) return;
+  if (ev.key === ' ' || ev.key === 'Enter') { ev.preventDefault(); EK.endTurn(); }
+  else if (ev.key === 'Escape') { G.selected = null; EK.renderHUD(G); }
+  else if (/^[1-9]$/.test(ev.key)) {
+    var i = +ev.key - 1;
+    if (i < G.combat.hand.length) EK.onCardClick(i);
+  }
+});
+
+/* ---------------- screenshot stagings ---------------- */
+function stageCover(G) {
+  G.act = 1; G.row = 2; G.hp = 54; G.maxhp = 72; G.gold = 137;
+  G.map = EK.genMap(G.rng, 1);
+  G.map.rows[0][0].done = true; G.map.rows[1][1].done = true;
+  G.nodeId = G.map.rows[2][0].id; G.map.rows[2][0].done = true;
+  G.deck = EK.startingDeck().concat(['executioner','shieldslam','insight','ironwall','pitfall']);
+  G.relics = ['lantern','trapspring'];
+  EK.startCombat(G, ['owl','fox'], 'fight');
+  var c = G.combat;
+  c.enemies[0].hp = 38;               /* Executioner already landed: 52-14 */
+  c.enemies[0].intent = { grudgeCard: 'executioner' };
+  c.enemies[1].intent = { move: { kind:'steal', val:1, label:'Steals a Card', hits:1 } };
+  c.hand = ['shieldslam','snare','shred','defend','insight'];
+  c.drawPile = ['strike','defend','strike','glassdagger','strike','defend'];
+  c.discard = ['executioner','strike'];
+  c.energy = 1; c.block = 7; c.turn = 3;
+  c.planLog = ['Executioner → Owl 14'];
+  c.grudgeAdded = 1;
+  G.grudge = ['heavy','cleave','snare','strike','ironwall','executioner'];
+  G.selected = 0; G.targetIdx = 1;    /* Shield Slam priced at the Fox: 7+4=11 */
+  G.log = [];
+  EK.log(G, 'Archivist Owl + Ledger Fox — the room remembers you.', 'gold');
+  EK.log(G, 'They hold your Executioner. It comes back at 14.', 'bad');
+  EK.log(G, 'Shield Slam: your 7 Block becomes 11 damage.', 'good');
+  EK.renderHUD(G);
+}
+function stageBoss(G) {
+  G.act = 3; G.row = 7; G.hp = 61; G.maxhp = 84; G.gold = 212;
+  G.map = EK.genMap(G.rng, 3);
+  for (var r = 0; r < 7; r++) G.map.rows[r][0].done = true;
+  G.nodeId = G.map.rows[7][0].id; G.map.rows[7][0].done = true;
+  G.deck = EK.startingDeck().concat(['executioner','pitfall','aegis','catalyst','burnledger','tripwire']);
+  G.relics = ['lantern','grudgeheart','venomvial','papershield'];
+  EK.startCombat(G, ['keeper'], 'boss');
+  var c = G.combat;
+  c.enemies[0].hp = 132;
+  c.enemies[0].intent = { grudgeCard: 'finisher' };
+  c.hand = ['pitfall','shred','aegis','executioner','catalyst'];
+  c.drawPile = ['strike','snare','defend','insight','strike'];
+  c.discard = ['finisher','heavy','defend'];
+  c.energy = 3; c.block = 10; c.turn = 4; c.str = 0;
+  c.planLog = ['Tripwire → Keeper 16'];
+  c.grudgeAdded = 1;
+  G.grudge = ['executioner','heavy','cleave','snare','ironwall','finisher','strike'];
+  G.selected = 0; G.targetIdx = 0;
+  G.log = [];
+  EK.log(G, 'The Keeper of Grudges wears your cards as a crown.', 'bad');
+  EK.log(G, 'It will play YOUR Final Chapter back: 26 damage.', 'bad');
+  EK.log(G, 'Pitfall is a trap: 19 now, only 5 back.', 'good');
+  EK.renderHUD(G);
+}
+function stageMap(G) {
+  G.act = 2; G.row = 3; G.hp = 48; G.maxhp = 72; G.gold = 164;
+  G.map = EK.genMap(G.rng, 2);
+  for (var r = 0; r < 3; r++) G.map.rows[r][0].done = true;
+  G.grudge = ['executioner','snare','heavy','strike'];
+  G.relics = ['lantern','foxcoin'];
+  EK.log(G, 'Act II. The vault knows your handwriting.', 'gold');
+  showMap(G);
+}
+function stageDraft(G) {
+  stageCover(G);
+  var c = G.combat;
+  c.enemies.forEach(function (e) { e.hp = 0; });
+  G.grudge = ['executioner','snare','heavy','strike','shieldslam'];
+  overlay('<h2>ROOM CLEARED — +34 GOLD</h2>' +
+    '<p>Choose a card for your deck. Remember the law: whatever you take, ' +
+    'you will one day face. Traps return weak.</p><div class="choices" id="draftchoices"></div>' +
+    '<button class="ghostbtn">Skip — keep the pile lean</button>');
+  var box = EK.el('draftchoices');
+  ['pitfall','burnledger','decoy'].forEach(function (id) {
+    box.appendChild(EK.cardEl(EK.cardById(id), {}));
+  });
+  EK.renderHUD(G);
+}
+
+/* ---------------- boot + render loop ---------------- */
+function fit() {
+  var s = Math.min(window.innerWidth / 1600, window.innerHeight / 1000);
+  EK.el('stage').style.transform = 'scale(' + s + ')';
+}
+window.addEventListener('resize', fit);
+
+(function boot() {
+  var seed = P.seed || (SHOT ? 'shot-20261213' : 'run-' + Math.floor(Math.random() * 1e9).toString(36));
+  var G = newRun(seed);
+  fit();
+  if (SHOT === 'cover') stageCover(G);
+  else if (SHOT === 'boss') stageBoss(G);
+  else if (SHOT === 'map') stageMap(G);
+  else if (SHOT === 'draft') stageDraft(G);
+  else showTitle(G);
+
+  var cv = EK.el('scene'), ctx = cv.getContext('2d');
+  var t0 = performance.now(), chipsFixed = false;
+  function frame(now) {
+    var t = SHOT ? 2.4 : (now - t0) / 1000;
+    EK.drawScene(ctx, G.act, t);
+    EK.drawCharacters(ctx, G, t);
+    EK.drawVignette(ctx);
+    if (!SHOT) {
+      if (G.heroFlash > 0) G.heroFlash = Math.max(0, G.heroFlash - 0.06);
+      if (G.combat) G.combat.enemies.forEach(function (e) {
+        if (e.flash > 0) e.flash = Math.max(0, e.flash - 0.06);
+        if (e.shake > 0) e.shake = Math.max(0, e.shake - 0.08);
+      });
+    }
+    if (!chipsFixed) { chipsFixed = true; EK.renderChips(G); }
+    if (!SHOT) requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  if (SHOT) { /* draw synchronously too, so a screenshot never catches a blank */
+    EK.drawScene(ctx, G.act, 2.4);
+    EK.drawCharacters(ctx, G, 2.4);
+    EK.drawVignette(ctx);
+    EK.renderChips(G);
+  }
+})();
